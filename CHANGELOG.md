@@ -1,3 +1,10 @@
+## 0.2.1
+
+Android:
+
+* Migrated to Flutter Built-in Kotlin support. KGP (`kotlin-android`) is now applied conditionally only on AGP < 9.0, preventing build failures and deprecation warnings on AGP 9.0+ and modern Flutter versions while maintaining backwards compatibility.
+* Updated to modern Kotlin compiler options DSL (`kotlin.compilerOptions`).
+
 ## 0.2.0
 
 Concurrent tasks — two or more tasks can now run side by side, each with its own
