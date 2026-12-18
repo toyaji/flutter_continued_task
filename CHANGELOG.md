@@ -1,3 +1,11 @@
+## 0.2.3
+
+* Android: Fixed a crash (`ForegroundServiceDidNotStartInTimeException`) when `stop()` or `stopCurrentTask()` was called while no task was running, for example after a timeout. A stop is now sent only to a service that is foreground or about to be.
+* Android: Fixed an idle service being left running when the notification's Cancel action or a swipe arrived just after `stop()`.
+* Android: Fixed the same crash when the notification was swiped away just as the service was ending and an update followed.
+* iOS: Fixed tasks being discarded right after `start()` returned `true` when the call came from a `FlutterEngine` other than the first one, or after the first engine was destroyed.
+* iOS: Fixed a task that was still being launched getting discarded when another task was stopped.
+
 ## 0.2.2
 
 * Fixed a `stop()` → immediate `start()` race condition on both iOS and Android where a delayed `assertionLost` event from the previous run could clear the newly started task's state for the same `taskId`. Events are now tagged with a monotonic `runId` per run so stale per-task events are ignored while preserving the 0.1.x global `setEventHandlers` contract.

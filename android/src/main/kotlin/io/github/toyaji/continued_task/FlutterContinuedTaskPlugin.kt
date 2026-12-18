@@ -54,10 +54,9 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
             return null
         }
 
+        /** Frees the slot serving [taskId] and returns it, or null if it had none. */
         @Synchronized
-        private fun releaseSlot(taskId: String) {
-            slotByTaskId.remove(taskId)
-        }
+        private fun releaseSlot(taskId: String): Int? = slotByTaskId.remove(taskId)
     }
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
@@ -243,10 +242,14 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
             }
         }
 
+        val launchId = ContinuedTaskForegroundService.launchRequested(slot)
+        intent.putExtra(ContinuedTaskForegroundService.EXTRA_LAUNCH_ID, launchId)
+
         return try {
             ctx.startForegroundService(intent)
             true
         } catch (e: Exception) {
+            ContinuedTaskForegroundService.launchRefused(launchId)
             val isBgBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     e is ForegroundServiceStartNotAllowedException
             android.util.Log.w("ContinuedTaskPlugin", if (isBgBlocked) "FGS start blocked (app in background)" else "Failed to start FGS", e)
@@ -256,7 +259,8 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
 
     private fun stopService(taskId: String) {
         val ctx = activity ?: context ?: return
-        val slot = slotFor(taskId) ?: 0
+        val slot = releaseSlot(taskId) ?: return
+        if (!ContinuedTaskForegroundService.isRunning(slot)) return
         val intent = Intent(ctx, ContinuedTaskForegroundService.serviceClassFor(slot)).apply {
             action = ContinuedTaskForegroundService.ACTION_STOP
             putExtra(ContinuedTaskForegroundService.EXTRA_TASK_ID, taskId)
@@ -269,8 +273,6 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
             ctx.startForegroundService(intent)
         } catch (e: Exception) {
             android.util.Log.w("ContinuedTaskPlugin", "Failed to send stop action to service", e)
-        } finally {
-            releaseSlot(taskId)
         }
     }
 

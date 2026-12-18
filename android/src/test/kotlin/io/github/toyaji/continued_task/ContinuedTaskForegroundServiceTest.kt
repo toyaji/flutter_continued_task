@@ -6,12 +6,14 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -206,5 +208,67 @@ class ContinuedTaskForegroundServiceTest {
 
         assertTrue(ContinuedTaskForegroundService.isAssertionHeld)
         assertFalse(events.contains("assertionLost"))
+    }
+
+    // ─────────────────────── Intents queued behind STOP ───────────────────────
+
+    @Test
+    fun `USER_CANCEL queued behind STOP does not leave an idle service running`() {
+        val service = buildService()
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_START), 0, 1)
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_STOP), 0, 2)
+
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_USER_CANCEL), 0, 3)
+
+        assertEquals(3, shadowOf(service).stopSelfId)
+    }
+
+    @Test
+    fun `NOTIFICATION_DISMISSED queued behind STOP does not leave an idle service running`() {
+        val service = buildService()
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_START), 0, 1)
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_STOP), 0, 2)
+
+        service.onStartCommand(
+            intent(ContinuedTaskForegroundService.ACTION_NOTIFICATION_DISMISSED), 0, 3
+        )
+
+        assertEquals(3, shadowOf(service).stopSelfId)
+    }
+
+    @Test
+    fun `USER_CANCEL on a running task leaves stopping to Dart`() {
+        val service = buildService()
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_START), 0, 1)
+
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_USER_CANCEL), 0, 2)
+
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertTrue(ContinuedTaskForegroundService.isAssertionHeld)
+    }
+
+    @Test
+    fun `UPDATE after a swipe on an idle service still enters the foreground`() {
+        val service = buildService()
+        service.onStartCommand(
+            intent(ContinuedTaskForegroundService.ACTION_NOTIFICATION_DISMISSED), 0, 1
+        )
+
+        service.onStartCommand(intent(ContinuedTaskForegroundService.ACTION_UPDATE), 0, 2)
+
+        assertNotNull(shadowOf(service).lastForegroundNotification)
+    }
+
+    @Test
+    fun `a refused launch does not hide an earlier one that is still queued`() {
+        val slot = 3
+        val first = ContinuedTaskForegroundService.launchRequested(slot)
+        val second = ContinuedTaskForegroundService.launchRequested(slot)
+
+        ContinuedTaskForegroundService.launchRefused(second)
+        assertTrue(ContinuedTaskForegroundService.isRunning(slot))
+
+        ContinuedTaskForegroundService.launchRefused(first)
+        assertFalse(ContinuedTaskForegroundService.isRunning(slot))
     }
 }

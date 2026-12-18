@@ -36,20 +36,29 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
   /// The plugin instance that owns the channel used for native -> Dart events.
   private static weak var eventDelegate: FlutterContinuedTaskPlugin?
 
+  /// Every living plugin instance, one per FlutterEngine. Events fall back to
+  /// any of them once the engine behind [eventDelegate] is gone.
+  private static let instances = NSHashTable<FlutterContinuedTaskPlugin>.weakObjects()
+
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: channelName, binaryMessenger: registrar.messenger())
     let instance = FlutterContinuedTaskPlugin()
     instance.channel = channel
     registrar.addMethodCallDelegate(instance, channel: channel)
     eventDelegate = instance
+    instances.add(instance)
 
-    instance.registerTaskHandler()
+    registerTaskHandler()
   }
 
-  /// Distinguishes late pending requests from previous app launches.
-  private var startRequestedInThisSession = false
+  /// Identifiers submitted by this process and not stopped since. A task that
+  /// arrives for any other identifier is left over from a previous app launch.
+  ///
+  /// Static, like the handlers below: they are registered once per process and
+  /// must serve whichever engine calls `start`, not just the first one.
+  private static var requestedIdentifiers: Set<String> = []
 
-  private func registerTaskHandler() {
+  private static func registerTaskHandler() {
     guard #available(iOS 26.0, *) else { return }
     guard !Self.didRegisterHandlers else { return }
     Self.didRegisterHandlers = true
@@ -61,28 +70,24 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
         BGTaskScheduler.shared.register(
           forTaskWithIdentifier: id,
           using: DispatchQueue.main
-        ) { [weak self] task in
+        ) { task in
           guard let continued = task as? BGContinuedProcessingTask else {
             task.setTaskCompleted(success: false)
             return
           }
-          guard let self = self else {
-            continued.setTaskCompleted(success: false)
-            return
-          }
-          if !self.startRequestedInThisSession {
+          if !Self.requestedIdentifiers.contains(task.identifier) {
             NSLog("[FlutterContinuedTask] Unrequested task from previous session - discarding")
             continued.setTaskCompleted(success: false)
             return
           }
-          self.attach(continued)
+          Self.attach(continued)
         }
       }
     }
   }
 
   @available(iOS 26.0, *)
-  private func attach(_ task: BGContinuedProcessingTask) {
+  private static func attach(_ task: BGContinuedProcessingTask) {
     // Replace only the task holding this identifier — other identifiers keep
     // running. Finishing "whatever was active" is what stopped two tasks from
     // ever coexisting.
@@ -93,10 +98,9 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
 
     setActive(task, for: task.identifier)
 
-    task.expirationHandler = { [weak self] in
+    task.expirationHandler = {
       DispatchQueue.main.async {
-        guard let self = self else { return }
-        self.finishExpired(task)
+        Self.finishExpired(task)
       }
     }
   }
@@ -104,7 +108,7 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
   /// Expiration reasons (user cancellation vs system reclamation) are not distinguished by the API.
   /// We treat it as stop requested to avoid reviving stopped work.
   @available(iOS 26.0, *)
-  private func finishExpired(_ task: BGContinuedProcessingTask) {
+  private static func finishExpired(_ task: BGContinuedProcessingTask) {
     let identifier = task.identifier
     // Ignore stale expiration callbacks for a task that was already replaced or stopped.
     guard Self.activeTasks[identifier] as? BGContinuedProcessingTask === task else {
@@ -204,7 +208,7 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     }
 
     // Tasks entering handler after this point are requested by this session.
-    startRequestedInThisSession = true
+    Self.requestedIdentifiers.insert(identifier)
 
     let title = args?["title"] as? String ?? "Task in progress"
     let subtitle = args?["subtitle"] as? String ?? ""
@@ -221,7 +225,7 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
       return true
     } catch {
       NSLog("[FlutterContinuedTask] Task submission rejected: %@", error.localizedDescription)
-      if Self.activeTasks.isEmpty { startRequestedInThisSession = false }
+      Self.requestedIdentifiers.remove(identifier)
       return false
     }
   }
@@ -258,17 +262,15 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
 
     let task = Self.activeTasks[identifier] as? BGContinuedProcessingTask
-    setActive(nil, for: identifier)
+    Self.setActive(nil, for: identifier)
     Self.identifierByTaskId.removeValue(forKey: taskId)
     Self.taskIdByIdentifier.removeValue(forKey: identifier)
     Self.runIdByIdentifier.removeValue(forKey: identifier)
-    // Only the last task leaving clears the session flag — clearing it while
-    // another task runs would make its handler discard the task as stale.
-    if Self.activeTasks.isEmpty { startRequestedInThisSession = false }
+    Self.requestedIdentifiers.remove(identifier)
     task?.setTaskCompleted(success: success)
   }
 
-  private func setActive(_ task: NSObject?, for identifier: String) {
+  private static func setActive(_ task: NSObject?, for identifier: String) {
     if let task = task {
       Self.activeTasks[identifier] = task
     } else {
@@ -277,7 +279,7 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     notify(task == nil ? "assertionLost" : "assertionAcquired", identifier: identifier)
   }
 
-  private func notify(_ method: String, identifier: String) {
+  private static func notify(_ method: String, identifier: String) {
     // Dart routes by task id (and filters stale runs by runId).
     let taskId = Self.taskIdByIdentifier[identifier] ?? "default_task"
     var arguments: [String: Any] = ["taskId": taskId]
@@ -285,8 +287,8 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
       arguments["runId"] = runId
     }
     DispatchQueue.main.async {
-      let target = Self.eventDelegate ?? self
-      target.channel?.invokeMethod(method, arguments: arguments)
+      let target = eventDelegate ?? instances.anyObject
+      target?.channel?.invokeMethod(method, arguments: arguments)
     }
   }
 }

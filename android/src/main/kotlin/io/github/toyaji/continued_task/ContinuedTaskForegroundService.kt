@@ -30,6 +30,7 @@ open class ContinuedTaskForegroundService : Service() {
 
         const val EXTRA_TASK_ID = "taskId"
         const val EXTRA_RUN_ID = "runId"
+        internal const val EXTRA_LAUNCH_ID = "launchId"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
         const val EXTRA_PROGRESS = "progress"
@@ -95,6 +96,38 @@ open class ContinuedTaskForegroundService : Service() {
             service.applyUpdateArgs(args)
             return true
         }
+
+        private var nextLaunchId = 0
+
+        /** Launches (START/UPDATE intents) that have not reached the service yet: id to slot. */
+        private val pendingLaunches = mutableMapOf<Int, Int>()
+
+        /** Records that a launch intent for [slot] is on its way. Returns its id. */
+        internal fun launchRequested(slot: Int): Int {
+            val id = ++nextLaunchId
+            pendingLaunches[id] = slot
+            return id
+        }
+
+        /** Forgets a launch that reached the service. Intents arrive in order, so earlier ones go too. */
+        private fun launchDelivered(slot: Int, launchId: Int) {
+            pendingLaunches.entries.removeAll { it.value == slot && it.key <= launchId }
+        }
+
+        /** Forgets a launch that the system refused. */
+        internal fun launchRefused(launchId: Int) {
+            pendingLaunches.remove(launchId)
+        }
+
+        /**
+         * Whether [slot] is foreground or about to be.
+         *
+         * A STOP intent may only be sent then: it goes through
+         * startForegroundService, and the system kills the app when an idle
+         * service is started that way and never enters the foreground state.
+         */
+        internal fun isRunning(slot: Int): Boolean =
+            pendingLaunches.containsValue(slot) || instances[slot]?.isForegroundStarted == true
 
         /** The component that owns [slot]. */
         @JvmStatic
@@ -177,6 +210,9 @@ open class ContinuedTaskForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.hasExtra(EXTRA_LAUNCH_ID) == true) {
+            launchDelivered(slot, intent.getIntExtra(EXTRA_LAUNCH_ID, 0))
+        }
         when (intent?.action) {
             ACTION_START -> {
                 // A new run always shows its notification again, even if the
@@ -194,7 +230,7 @@ open class ContinuedTaskForegroundService : Service() {
                 // an explicit Cancel action for that. Keep running, but do not
                 // re-post: reposting on every progress tick is what made a
                 // dismissed notification pop back up.
-                if (notificationDismissed) {
+                if (notificationDismissed && isForegroundStarted) {
                     heldTaskIds.add(currentTaskId)
                 } else {
                     postUpdate(buildNotification())
@@ -218,6 +254,7 @@ open class ContinuedTaskForegroundService : Service() {
                         .apply()
                     stopSelfCompat()
                 }
+                stopIfIdle(startId)
             }
 
             ACTION_NOTIFICATION_DISMISSED -> {
@@ -228,6 +265,7 @@ open class ContinuedTaskForegroundService : Service() {
                 intent.getStringExtra(EXTRA_TASK_ID)?.let { currentTaskId = it }
                 notificationDismissed = true
                 emitEvent("notificationDismissed")
+                stopIfIdle(startId)
             }
 
             ACTION_STOP -> stopSelfCompat(startId)
@@ -320,6 +358,15 @@ open class ContinuedTaskForegroundService : Service() {
         isForegroundStarted = true
         heldTaskIds.add(currentTaskId)
         emitEvent("assertionAcquired")
+    }
+
+    /**
+     * Ends a service that a notification action reached after its task stopped.
+     * The action's start id is newer than the one STOP used, so STOP alone did
+     * not end it.
+     */
+    private fun stopIfIdle(startId: Int) {
+        if (!isForegroundStarted) stopSelf(startId)
     }
 
     private fun stopSelfCompat(startId: Int? = null) {
