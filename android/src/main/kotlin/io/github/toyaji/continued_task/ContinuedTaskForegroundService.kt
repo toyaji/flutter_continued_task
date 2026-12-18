@@ -230,8 +230,8 @@ open class ContinuedTaskForegroundService : Service() {
                 emitEvent("notificationDismissed")
             }
 
-            ACTION_STOP -> stopSelfCompat()
-            else -> stopSelfCompat()
+            ACTION_STOP -> stopSelfCompat(startId)
+            else -> stopSelfCompat(startId)
         }
 
         return START_NOT_STICKY
@@ -322,13 +322,17 @@ open class ContinuedTaskForegroundService : Service() {
         emitEvent("assertionAcquired")
     }
 
-    private fun stopSelfCompat() {
+    private fun stopSelfCompat(startId: Int? = null) {
         isForegroundStarted = false
         startedAtMillis = 0L
         stopForeground(STOP_FOREGROUND_REMOVE)
         heldTaskIds.remove(currentTaskId)
         emitEvent("assertionLost")
-        stopSelf()
+        if (startId != null) {
+            stopSelf(startId)
+        } else {
+            stopSelf()
+        }
     }
 
     private fun ensureChannel() {

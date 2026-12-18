@@ -105,7 +105,7 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
                 val success = if (applied) {
                     true
                 } else {
-                    startServiceWithAction(ContinuedTaskForegroundService.ACTION_START, args)
+                    startServiceWithAction(ContinuedTaskForegroundService.ACTION_UPDATE, args)
                 }
                 result.success(success)
             }

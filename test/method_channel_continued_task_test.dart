@@ -87,5 +87,19 @@ void main() {
 
       expect(taskEvents, ['stopRequested']);
     });
+
+    test('includes active runId on update() calls', () async {
+      await platform.start(const ContinuedTaskConfig(taskId: 'upload_task'));
+      final runId = (outgoingCalls.last.arguments as Map)['runId'] as int;
+
+      await platform.update(
+        taskId: 'upload_task',
+        progress: 1,
+        maxProgress: 5,
+      );
+
+      expect(outgoingCalls.last.method, 'update');
+      expect((outgoingCalls.last.arguments as Map)['runId'], runId);
+    });
   });
 }

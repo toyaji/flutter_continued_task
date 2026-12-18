@@ -85,14 +85,18 @@ class MethodChannelContinuedTask extends ContinuedTaskPlatform {
     final runId = ++_nextRunId;
     _activeRunIds[config.taskId] = runId;
     final payload = config.toMap()..['runId'] = runId;
-    final result = await methodChannel.invokeMethod<bool>(
-      'start',
-      payload,
-    );
-    if (result != true && _activeRunIds[config.taskId] == runId) {
-      _activeRunIds.remove(config.taskId);
+    bool? result;
+    try {
+      result = await methodChannel.invokeMethod<bool>(
+        'start',
+        payload,
+      );
+      return result ?? false;
+    } finally {
+      if (result != true && _activeRunIds[config.taskId] == runId) {
+        _activeRunIds.remove(config.taskId);
+      }
     }
-    return result ?? false;
   }
 
   @override
@@ -103,8 +107,10 @@ class MethodChannelContinuedTask extends ContinuedTaskPlatform {
     String? title,
     String? subtitle,
   }) async {
+    final runId = _activeRunIds[taskId];
     final result = await methodChannel.invokeMethod<bool>('update', {
       'taskId': taskId,
+      if (runId != null) 'runId': runId,
       'progress': progress,
       'maxProgress': maxProgress,
       'title': title,
