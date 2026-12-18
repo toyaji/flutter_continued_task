@@ -1,3 +1,9 @@
+## 0.2.2
+
+* Fixed a `stop()` → immediate `start()` race condition on both iOS and Android where a delayed `assertionLost` event from the previous run could clear the newly started task's state for the same `taskId`. Events are now tagged with a monotonic `runId` per run so stale per-task events are ignored while preserving the 0.1.x global `setEventHandlers` contract.
+* iOS: Guarded `finishExpired(_:)` against stale expiration callbacks for tasks that have already been replaced or stopped.
+* Android: Preserved `runId` on `update()` fallback (routing to `ACTION_UPDATE` instead of `ACTION_START`) and used `stopSelf(startId)` on `ACTION_STOP` so a queued `ACTION_START` on the same slot is not torn down.
+
 ## 0.2.1
 
 Android:
