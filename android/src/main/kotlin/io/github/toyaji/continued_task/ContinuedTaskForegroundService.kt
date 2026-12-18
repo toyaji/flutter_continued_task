@@ -29,6 +29,7 @@ open class ContinuedTaskForegroundService : Service() {
             "io.github.toyaji.continued_task.NOTIFICATION_DISMISSED"
 
         const val EXTRA_TASK_ID = "taskId"
+        const val EXTRA_RUN_ID = "runId"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
         const val EXTRA_PROGRESS = "progress"
@@ -57,6 +58,9 @@ open class ContinuedTaskForegroundService : Service() {
          */
         @JvmStatic
         var eventListener: ((event: String, taskId: String) -> Unit)? = null
+
+        /** Internal listener that also receives the monotonic runId when provided by Dart. */
+        internal var eventListenerWithRunId: ((event: String, taskId: String, runId: Int?) -> Unit)? = null
 
         /** Task ids whose slot currently holds a foreground assertion. */
         private val heldTaskIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -114,6 +118,9 @@ open class ContinuedTaskForegroundService : Service() {
 
     /** The task currently occupying this slot. */
     private var currentTaskId: String = "default_task"
+
+    /** Monotonic run token for the current run, if supplied by Dart on start. */
+    private var currentRunId: Int? = null
 
     /** Set when the user swiped this slot's notification away (Android 13+). */
     private var notificationDismissed: Boolean = false
@@ -175,6 +182,7 @@ open class ContinuedTaskForegroundService : Service() {
                 // A new run always shows its notification again, even if the
                 // previous one had been swiped away.
                 notificationDismissed = false
+                currentRunId = null
                 startedAtMillis = System.currentTimeMillis()
                 extractIntentData(intent)
                 startForegroundCompat(buildNotification())
@@ -197,9 +205,8 @@ open class ContinuedTaskForegroundService : Service() {
                 // The task id rides on the intent: each slot's notification has
                 // its own component, so the extra always belongs to this slot.
                 intent.getStringExtra(EXTRA_TASK_ID)?.let { currentTaskId = it }
-                val listener = eventListener
-                if (listener != null) {
-                    listener.invoke("stopRequested", currentTaskId)
+                if (eventListenerWithRunId != null || eventListener != null) {
+                    emitEvent("stopRequested")
                 } else {
                     // Record in preferences to recover on next launch if activity was destroyed
                     getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -220,7 +227,7 @@ open class ContinuedTaskForegroundService : Service() {
                 // finishes or the user stops it from inside the app.
                 intent.getStringExtra(EXTRA_TASK_ID)?.let { currentTaskId = it }
                 notificationDismissed = true
-                eventListener?.invoke("notificationDismissed", currentTaskId)
+                emitEvent("notificationDismissed")
             }
 
             ACTION_STOP -> stopSelfCompat()
@@ -232,6 +239,9 @@ open class ContinuedTaskForegroundService : Service() {
 
     private fun extractIntentData(intent: Intent) {
         intent.getStringExtra(EXTRA_TASK_ID)?.let { currentTaskId = it }
+        if (intent.hasExtra(EXTRA_RUN_ID)) {
+            currentRunId = intent.getIntExtra(EXTRA_RUN_ID, 0)
+        }
         intent.getStringExtra(EXTRA_TITLE)?.let { currentTitle = it }
         currentSubtitle = intent.getStringExtra(EXTRA_SUBTITLE)
         currentProgress = intent.getIntExtra(EXTRA_PROGRESS, currentProgress)
@@ -251,13 +261,18 @@ open class ContinuedTaskForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        eventListener?.invoke("timeout", currentTaskId)
+        emitEvent("timeout")
         stopSelfCompat()
     }
 
     override fun onTimeout(startId: Int) {
-        eventListener?.invoke("timeout", currentTaskId)
+        emitEvent("timeout")
         stopSelfCompat()
+    }
+
+    private fun emitEvent(event: String) {
+        eventListenerWithRunId?.invoke(event, currentTaskId, currentRunId)
+        eventListener?.invoke(event, currentTaskId)
     }
 
     /**
@@ -304,7 +319,7 @@ open class ContinuedTaskForegroundService : Service() {
 
         isForegroundStarted = true
         heldTaskIds.add(currentTaskId)
-        eventListener?.invoke("assertionAcquired", currentTaskId)
+        emitEvent("assertionAcquired")
     }
 
     private fun stopSelfCompat() {
@@ -312,7 +327,7 @@ open class ContinuedTaskForegroundService : Service() {
         startedAtMillis = 0L
         stopForeground(STOP_FOREGROUND_REMOVE)
         heldTaskIds.remove(currentTaskId)
-        eventListener?.invoke("assertionLost", currentTaskId)
+        emitEvent("assertionLost")
         stopSelf()
     }
 

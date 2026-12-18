@@ -19,6 +19,9 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
   private static var identifierByTaskId: [String: String] = [:]
   private static var taskIdByIdentifier: [String: String] = [:]
 
+  /// BGTaskScheduler identifier -> monotonic runId supplied by Dart on `start`.
+  private static var runIdByIdentifier: [String: Int] = [:]
+
   /// Identifiers declared in `BGTaskSchedulerPermittedIdentifiers`, in order.
   /// The first one keeps serving single-task apps exactly as before.
   private static var permittedIdentifiers: [String] = []
@@ -103,6 +106,11 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
   @available(iOS 26.0, *)
   private func finishExpired(_ task: BGContinuedProcessingTask) {
     let identifier = task.identifier
+    // Ignore stale expiration callbacks for a task that was already replaced or stopped.
+    guard Self.activeTasks[identifier] as? BGContinuedProcessingTask === task else {
+      task.setTaskCompleted(success: false)
+      return
+    }
     setActive(nil, for: identifier)
     notify("stopRequested", identifier: identifier)
     task.setTaskCompleted(success: false)
@@ -178,6 +186,12 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
       requested: args?["iosTaskIdentifier"] as? String
     ) else { return false }
 
+    if let runId = args?["runId"] as? Int {
+      Self.runIdByIdentifier[identifier] = runId
+    } else {
+      Self.runIdByIdentifier.removeValue(forKey: identifier)
+    }
+
     // Already running under this identifier: refresh its metadata only.
     if Self.activeTasks[identifier] is BGContinuedProcessingTask {
       update(args: args)
@@ -244,35 +258,35 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
 
     let task = Self.activeTasks[identifier] as? BGContinuedProcessingTask
-    // Dart's `ContinuedTask.stop()` already updates local assertion state synchronously.
-    // Skipping the async `assertionLost` callback avoids delivering a stale event to a
-    // subsequent `start()` for the same taskId.
-    setActive(nil, for: identifier, notify: false)
+    setActive(nil, for: identifier)
     Self.identifierByTaskId.removeValue(forKey: taskId)
     Self.taskIdByIdentifier.removeValue(forKey: identifier)
+    Self.runIdByIdentifier.removeValue(forKey: identifier)
     // Only the last task leaving clears the session flag — clearing it while
     // another task runs would make its handler discard the task as stale.
     if Self.activeTasks.isEmpty { startRequestedInThisSession = false }
     task?.setTaskCompleted(success: success)
   }
 
-  private func setActive(_ task: NSObject?, for identifier: String, notify shouldNotify: Bool = true) {
+  private func setActive(_ task: NSObject?, for identifier: String) {
     if let task = task {
       Self.activeTasks[identifier] = task
     } else {
       Self.activeTasks.removeValue(forKey: identifier)
     }
-    if shouldNotify {
-      notify(task == nil ? "assertionLost" : "assertionAcquired", identifier: identifier)
-    }
+    notify(task == nil ? "assertionLost" : "assertionAcquired", identifier: identifier)
   }
 
   private func notify(_ method: String, identifier: String) {
-    // Dart routes by task id, so every event carries the task it belongs to.
+    // Dart routes by task id (and filters stale runs by runId).
     let taskId = Self.taskIdByIdentifier[identifier] ?? "default_task"
+    var arguments: [String: Any] = ["taskId": taskId]
+    if let runId = Self.runIdByIdentifier[identifier] {
+      arguments["runId"] = runId
+    }
     DispatchQueue.main.async {
       let target = Self.eventDelegate ?? self
-      target.channel?.invokeMethod(method, arguments: ["taskId": taskId])
+      target.channel?.invokeMethod(method, arguments: arguments)
     }
   }
 }

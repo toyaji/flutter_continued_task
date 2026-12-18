@@ -28,7 +28,7 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
     private var activityBinding: ActivityPluginBinding? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var myListener: ((String, String) -> Unit)? = null
+    private var myListener: ((String, String, Int?) -> Unit)? = null
     private var pendingPermissionResult: Result? = null
 
     companion object {
@@ -65,19 +65,24 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
         channel = MethodChannel(flutterPluginBinding.binaryMessenger, "io.github.toyaji.continued_task/channel")
         channel.setMethodCallHandler(this)
 
-        // The task id travels with every event: with a single listener and no
-        // id, whichever task registered last received another task's Cancel.
-        val listener: (String, String) -> Unit = { event, taskId ->
-            mainHandler.post { channel.invokeMethod(event, mapOf("taskId" to taskId)) }
+        // The task id (and monotonic runId) travel with every event so stale
+        // events from a previous run cannot corrupt a newly started task.
+        val listener: (String, String, Int?) -> Unit = { event, taskId, runId ->
+            val args = if (runId != null) {
+                mapOf("taskId" to taskId, "runId" to runId)
+            } else {
+                mapOf("taskId" to taskId)
+            }
+            mainHandler.post { channel.invokeMethod(event, args) }
         }
         myListener = listener
-        ContinuedTaskForegroundService.eventListener = listener
+        ContinuedTaskForegroundService.eventListenerWithRunId = listener
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
-        if (ContinuedTaskForegroundService.eventListener === myListener) {
-            ContinuedTaskForegroundService.eventListener = null
+        if (ContinuedTaskForegroundService.eventListenerWithRunId === myListener) {
+            ContinuedTaskForegroundService.eventListenerWithRunId = null
         }
         context = null
     }
@@ -222,6 +227,7 @@ class FlutterContinuedTaskPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
             this.action = action
             args?.let { map ->
                 (map["taskId"] as? String)?.let { putExtra(ContinuedTaskForegroundService.EXTRA_TASK_ID, it) }
+                (map["runId"] as? Number)?.let { putExtra(ContinuedTaskForegroundService.EXTRA_RUN_ID, it.toInt()) }
                 (map["title"] as? String)?.let { putExtra(ContinuedTaskForegroundService.EXTRA_TITLE, it) }
                 (map["subtitle"] as? String)?.let { putExtra(ContinuedTaskForegroundService.EXTRA_SUBTITLE, it) }
                 (map["progress"] as? Number)?.let { putExtra(ContinuedTaskForegroundService.EXTRA_PROGRESS, it.toInt()) }

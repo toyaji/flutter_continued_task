@@ -27,6 +27,12 @@ class MethodChannelContinuedTask extends ContinuedTaskPlatform {
   /// "Cancel", timeout and assertion changes.
   final Map<String, void Function(String event)> _taskHandlers = {};
 
+  /// Monotonic run token per `start()` call so delayed native events (such as
+  /// `assertionLost` from a previous `stop()`) cannot corrupt a newly started
+  /// task sharing the same `taskId`.
+  int _nextRunId = 0;
+  final Map<String, int> _activeRunIds = {};
+
   /// Creates the implementation and starts listening for native callbacks.
   MethodChannelContinuedTask() {
     methodChannel.setMethodCallHandler(_handleMethodCall);
@@ -37,8 +43,14 @@ class MethodChannelContinuedTask extends ContinuedTaskPlatform {
     // would change behaviour for apps written against 0.1.x.
     _onEvent?.call(call.method);
 
-    final taskId = (call.arguments as Map?)?['taskId'] as String?;
+    final args = call.arguments as Map?;
+    final taskId = args?['taskId'] as String?;
+    final runId = (args?['runId'] as num?)?.toInt();
     if (taskId != null) {
+      final activeRunId = _activeRunIds[taskId];
+      if (runId != null && activeRunId != null && runId != activeRunId) {
+        return null;
+      }
       _taskHandlers[taskId]?.call(call.method);
       return null;
     }
@@ -70,10 +82,16 @@ class MethodChannelContinuedTask extends ContinuedTaskPlatform {
 
   @override
   Future<bool> start(ContinuedTaskConfig config) async {
+    final runId = ++_nextRunId;
+    _activeRunIds[config.taskId] = runId;
+    final payload = config.toMap()..['runId'] = runId;
     final result = await methodChannel.invokeMethod<bool>(
       'start',
-      config.toMap(),
+      payload,
     );
+    if (result != true && _activeRunIds[config.taskId] == runId) {
+      _activeRunIds.remove(config.taskId);
+    }
     return result ?? false;
   }
 
