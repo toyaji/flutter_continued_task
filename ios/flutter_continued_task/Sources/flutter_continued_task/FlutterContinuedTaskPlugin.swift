@@ -244,7 +244,10 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
 
     let task = Self.activeTasks[identifier] as? BGContinuedProcessingTask
-    setActive(nil, for: identifier)
+    // Dart's `ContinuedTask.stop()` already updates local assertion state synchronously.
+    // Skipping the async `assertionLost` callback avoids delivering a stale event to a
+    // subsequent `start()` for the same taskId.
+    setActive(nil, for: identifier, notify: false)
     Self.identifierByTaskId.removeValue(forKey: taskId)
     Self.taskIdByIdentifier.removeValue(forKey: identifier)
     // Only the last task leaving clears the session flag — clearing it while
@@ -253,13 +256,15 @@ public class FlutterContinuedTaskPlugin: NSObject, FlutterPlugin {
     task?.setTaskCompleted(success: success)
   }
 
-  private func setActive(_ task: NSObject?, for identifier: String) {
+  private func setActive(_ task: NSObject?, for identifier: String, notify shouldNotify: Bool = true) {
     if let task = task {
       Self.activeTasks[identifier] = task
     } else {
       Self.activeTasks.removeValue(forKey: identifier)
     }
-    notify(task == nil ? "assertionLost" : "assertionAcquired", identifier: identifier)
+    if shouldNotify {
+      notify(task == nil ? "assertionLost" : "assertionAcquired", identifier: identifier)
+    }
   }
 
   private func notify(_ method: String, identifier: String) {
